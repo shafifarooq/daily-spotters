@@ -84,11 +84,13 @@ async function load() {
   }
   dayKey = "ds:day:" + data.date;
   st = LS.get(dayKey, null);
+  // a rebuilt set for the same day replaces the old one if it hasn't been started
+  if (st && st.generated !== data.generated && !Object.keys(st.marks).length) st = null;
   if (!st) {
     // build today's queue: due review cards first (max 5), then today's new cards
     const review = LS.get("ds:review", []);
     const due = review.filter(r => r.due <= todayIST() && !data.items.some(i => i.id === r.card.id)).slice(0, 5);
-    st = { order: [...due.map(r => ({...r.card, review:true})), ...data.items], idx: 0, marks: {}, answers: {} };
+    st = { generated: data.generated, order: [...due.map(r => ({...r.card, review:true})), ...data.items], idx: 0, marks: {}, answers: {} };
     LS.set(dayKey, st);
   }
   queue = st.order;

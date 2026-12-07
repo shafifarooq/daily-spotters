@@ -97,6 +97,8 @@ def epmc_candidates(n):
             lic = (r.get("license") or "").lower().strip()
             if not r.get("pmcid") or lic not in OK_LICENCES:
                 continue
+            if any(o["pmcid"] == r["pmcid"] for o in out):
+                continue
             out.append({
                 "source": "epmc",
                 "id": "epmc:" + r["pmcid"],
@@ -419,6 +421,9 @@ def main():
                 rejects["history leaked diagnosis"] = rejects.get("history leaked diagnosis", 0) + 1
                 if DEBUG:
                     log(f"  - {c['id']}: leak {leak}")
+                continue
+            if any(a["diagnosis"].lower() == (g.get("diagnosis") or "").lower() for a in accepted):
+                rejects["duplicate diagnosis today"] = rejects.get("duplicate diagnosis today", 0) + 1
                 continue
             crop = None
             pb = g.get("panel_box")
