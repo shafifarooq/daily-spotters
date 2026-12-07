@@ -1,0 +1,45 @@
+name: Build daily spotters
+
+on:
+  schedule:
+    - cron: "10 1 * * *"   # 06:40 IST, so the set is ready before 07:30 even if GitHub starts late
+  workflow_dispatch:
+    inputs:
+      debug:
+        description: "Verbose log (1 = on)"
+        default: "0"
+      target:
+        description: "Number of cards"
+        default: "20"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build today's set
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DEBUG: ${{ github.event.inputs.debug || '0' }}
+          TARGET: ${{ github.event.inputs.target || '20' }}
+        run: python scripts/build_daily.py
+      - name: Commit
+        if: always()
+        run: |
+          git config user.name "daily-spotters-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add docs/data state || true
+          git diff --cached --quiet && echo "nothing to commit" && exit 0
+          git commit -m "Spotters for $(TZ=Asia/Kolkata date +%F)"
+          git push
