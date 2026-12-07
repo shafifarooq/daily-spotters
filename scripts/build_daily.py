@@ -28,7 +28,7 @@ DATA_DIR = os.path.join(ROOT, "docs", "data")
 STATE_FILE = os.path.join(ROOT, "state", "seen.json")
 TARGET = int(os.environ.get("TARGET", "20"))
 MAX_CANDIDATES = int(os.environ.get("MAX_CANDIDATES", "70"))
-TIME_BUDGET_S = int(os.environ.get("TIME_BUDGET_S", "1500"))
+TIME_BUDGET_S = int(os.environ.get("TIME_BUDGET_S", "2100"))
 DEBUG = os.environ.get("DEBUG") == "1"
 UA = "DailySpotters/1.0 (personal radiology revision tool; github.com/shafifarooq/daily-spotters)"
 GEMINI_MODELS = [m for m in os.environ.get(
@@ -235,35 +235,47 @@ def wiki_fetch_image(cand):
 # -------------------------------------------------------------------- Gemini
 
 PROMPT = """You are preparing a radiology SPOTTER card for a consultant radiologist (FRCR) who wants to stay sharp.
-You are given ONE image plus the source text it came from. Use ONLY the source text for facts; do not invent.
+You are given ONE figure plus the source text it came from. Use ONLY the source text for facts; do not invent.
 
-Decide if the image is usable as an unknown spotter. REJECT (usable=false) if ANY of:
-- not a diagnostic radiology image (chart, graph, histology, clinical photo, diagram, table, endoscopy)
-- several panels / a montage of images
-- arrows, arrowheads, circles, measurements or text labels that point to or name the abnormality
-- too low resolution / too cropped to interpret
+The figure may be a montage of several panels. If so, choose the SINGLE best panel that shows the key abnormality
+WITHOUT arrows, arrowheads, circles, measurements or text labels pointing at or naming it. Small corner letters (A, B)
+are fine. Give that panel's box as "panel_box": [ymin, xmin, ymax, xmax] on a 0-1000 scale of the whole figure.
+If the figure is a single image, use [0, 0, 1000, 1000].
+
+REJECT (usable=false) if:
+- no panel is a diagnostic radiology image (charts, histology, clinical photos, diagrams, ECGs, endoscopy, tables)
+- every radiology panel has arrows/annotations pointing at the abnormality
+- the chosen panel is too small or low quality to interpret on a phone
 - the source text does not make the final diagnosis clear
-- the abnormality is not visible on THIS image
+- the abnormality is not visible on the chosen panel
+- it is a post-operative/implant check film with nothing to diagnose
 
-If usable, return:
+If usable, return (all describing the CHOSEN PANEL only):
 - history: max 25 words; age, sex, presenting complaint, relevant background. MUST NOT contain the diagnosis, a synonym, or any giveaway term.
-- question: one short line, e.g. "What is the diagnosis?" or "Name the key finding." (vary appropriately)
+- question: one short line, e.g. "What is the diagnosis?" or "Name the key finding."
 - diagnosis: the confirmed final diagnosis as a crisp name
-- findings: 2-4 short bullet strings describing what is visible on THIS image
+- findings: 2-4 short strings describing what is visible on the chosen panel
 - teaching: 1-2 sentences, a high-yield pearl or key differential grounded in the source
 - modality: one of XR, CT, MRI, US, Fluoro, NM, Mammo, Angio, Other
 - system: one of Neuro, Head&Neck, Chest, Cardiac, GI, Hepatobiliary, GU, Gynae/Obs, Breast, MSK, Paeds, Vascular, Other
 - difficulty: 1 (classic), 2 (moderate), 3 (hard)
 
 Return JSON only:
-{"usable": bool, "reject_reason": str, "history": str, "question": str, "diagnosis": str,
- "findings": [str], "teaching": str, "modality": str, "system": str, "difficulty": int}
+{"usable": bool, "reject_reason": str, "panel_box": [int,int,int,int], "history": str, "question": str,
+ "diagnosis": str, "findings": [str], "teaching": str, "modality": str, "system": str, "difficulty": int}
 
 SOURCE TITLE: {title}
 FIGURE CAPTION: {caption}
 ABSTRACT / DESCRIPTION: {abstract}
 CASE TEXT: {case_text}
 """
+
+
+class QuotaGone(Exception):
+    pass
+
+
+DEAD = set()
 
 
 def gemini(cand, key):
@@ -279,7 +291,9 @@ def gemini(cand, key):
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
     }
     last = None
-    for model in list(GEMINI_MODELS):
+    if all(m in DEAD for m in GEMINI_MODELS):
+        raise QuotaGone("all Gemini models out of quota")
+    for model in [m for m in GEMINI_MODELS if m not in DEAD]:
         for attempt in range(2):
             req = urllib.request.Request(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -297,24 +311,23 @@ def gemini(cand, key):
                 msg = e.read().decode("utf-8", "replace")
                 last = f"{model} HTTP {e.code}: {clean(msg, 500)}"
                 if e.code in (404, 400) and ("model" in msg.lower() or "not found" in msg.lower()):
-                    if model in GEMINI_MODELS and len(GEMINI_MODELS) > 1:
-                        GEMINI_MODELS.remove(model)
+                    DEAD.add(model)
                     break
                 if e.code == 429:
-                    # free-tier quota hit for this model: drop it for the rest of this run
-                    if model in GEMINI_MODELS and len(GEMINI_MODELS) > 1:
-                        GEMINI_MODELS.remove(model)
-                        log(f"   dropping {model} (quota)")
-                    else:
+                    if attempt == 0 and ("per minute" in msg.lower() or "perminute" in msg.lower().replace(" ", "")):
                         time.sleep(30)
                         continue
+                    DEAD.add(model)
+                    log(f"   dropping {model} (quota)")
                     break
                 break  # 5xx overload: try the next model straight away
             except Exception as e:
                 last = f"{model}: {e}"
                 break
         if DEBUG:
-            log("   gemini fallback:", last[:300])
+            log("   gemini fallback:", last[:160])
+    if all(m in DEAD for m in GEMINI_MODELS):
+        raise QuotaGone(last)
     raise RuntimeError(last)
 
 
@@ -369,8 +382,11 @@ def main():
     accepted, rejects = [], {}
     queues = {"wiki": wiki, "epmc": epmc}
     tried = 0
+    quota_gone = False
     # first two passes respect the mix; last two fill any shortfall from either pool
     for src, cap in (("wiki", n_wiki), ("epmc", TARGET - n_wiki), ("epmc", TARGET), ("wiki", TARGET)):
+        if quota_gone:
+            break
         while queues[src] and sum(1 for a in accepted if a["source"] == src) < cap:
             if len(accepted) >= TARGET or time.time() - start > TIME_BUDGET_S or tried >= MAX_CANDIDATES:
                 break
@@ -381,7 +397,12 @@ def main():
                 if not ok:
                     rejects["no usable figure"] = rejects.get("no usable figure", 0) + 1
                     continue
+                time.sleep(9)  # free tier allows only a few requests per minute
                 g = gemini(c, key)
+            except QuotaGone as e:
+                log("  Gemini quota exhausted, stopping:", str(e)[:200])
+                quota_gone = True
+                break
             except Exception as e:
                 log(f"  ! {c['id']}: {str(e)[:300]}")
                 rejects["error"] = rejects.get("error", 0) + 1
@@ -399,8 +420,14 @@ def main():
                 if DEBUG:
                     log(f"  - {c['id']}: leak {leak}")
                 continue
+            crop = None
+            pb = g.get("panel_box")
+            if isinstance(pb, list) and len(pb) == 4 and all(isinstance(v, (int, float)) for v in pb):
+                y0, x0, y1, x1 = [max(0, min(1000, v)) / 1000 for v in pb]
+                if x1 - x0 > 0.05 and y1 - y0 > 0.05 and (x1 - x0) * (y1 - y0) < 0.97:
+                    crop = [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)]
             card = {
-                "id": c["id"], "source": src, "image": c["image_url"],
+                "id": c["id"], "source": src, "image": c["image_url"], "crop": crop,
                 "history": g.get("history", ""), "question": g.get("question") or "What is the diagnosis?",
                 "diagnosis": g.get("diagnosis", ""), "findings": g.get("findings", [])[:4],
                 "teaching": g.get("teaching", ""), "modality": g.get("modality", "Other"),
@@ -411,7 +438,7 @@ def main():
             }
             accepted.append(card)
             log(f"  + [{len(accepted):2d}] {card['system']}/{card['modality']}: {card['diagnosis']}  ({c.get('_model')})")
-            time.sleep(4)  # stay under free-tier rate limits
+            time.sleep(4)
 
     random.shuffle(accepted)
     out = {"date": today, "generated": dt.datetime.now(dt.timezone.utc).isoformat(),

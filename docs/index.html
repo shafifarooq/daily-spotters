@@ -19,7 +19,8 @@
   .bar i { display:block; height:100%; background:var(--accent); width:0; transition:width .3s; }
   .imgwrap { background:#000; border-radius:10px; overflow:hidden; display:flex; justify-content:center;
     min-height:220px; align-items:center; position:relative; }
-  .imgwrap img { max-width:100%; max-height:62vh; display:block; }
+  .crop { overflow:hidden; position:relative; }
+  .crop img { display:block; max-width:none; }
   .imgwrap .hint { position:absolute; right:8px; bottom:6px; font-size:12px; color:#aaa;
     background:rgba(0,0,0,.55); padding:2px 7px; border-radius:6px; }
   .tags { display:flex; gap:6px; margin:10px 0 4px; flex-wrap:wrap; }
@@ -48,7 +49,7 @@
   td.n,th.n { text-align:right; }
   .row { display:flex; gap:8px; } .row > * { flex:1; }
   #zoom { position:fixed; inset:0; background:#000; display:none; z-index:10; overflow:auto; touch-action:pinch-zoom pan-x pan-y; }
-  #zoom img { width:100%; height:auto; display:block; margin:auto; }
+  #zoom .zwrap { min-height:100%; display:flex; align-items:center; justify-content:center; }
   #zoom .close { position:fixed; top:calc(10px + env(safe-area-inset-top)); right:10px; background:rgba(40,40,40,.85); color:#fff; padding:8px 14px; }
   .missrow { display:flex; gap:10px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); }
   .missrow img { width:56px; height:56px; object-fit:cover; border-radius:6px; background:#000; }
@@ -56,7 +57,7 @@
 </head>
 <body>
 <main id="app"><p class="muted">Loading today's spotters…</p></main>
-<div id="zoom"><button class="close" onclick="closeZoom()">Close</button><img alt=""></div>
+<div id="zoom"><button class="close" onclick="closeZoom()">Close</button><div class="zwrap"><div class="crop" id="zbox"><img id="zimg" alt=""></div></div></div>
 
 <script>
 const LS = {
@@ -121,9 +122,8 @@ function renderCard(revealed = false) {
     <header><h1>Spotter ${st.idx + 1} / ${queue.length}</h1>
       <a href="#" class="muted" onclick="renderStart();return false">Menu</a></header>
     <div class="bar"><i style="width:${pct}%"></i></div>
-    <div class="imgwrap" onclick="openZoom('${esc(c.image)}')">
-      <img src="${esc(c.image)}" alt="spotter image" referrerpolicy="no-referrer"
-           onerror="this.parentNode.innerHTML='<p class=muted style=padding:20px>Image failed to load. <a href=${esc(c.ref_url)} target=_blank>Open source</a></p>'">
+    <div class="imgwrap" onclick="openZoom()">
+      <div class="crop" id="cropbox"><img id="cimg" alt="spotter image" referrerpolicy="no-referrer"></div>
       <span class="hint">Tap to zoom</span>
     </div>
     <div class="tags">
@@ -138,6 +138,23 @@ function renderCard(revealed = false) {
       <button class="primary" onclick="doReveal()">Reveal</button>`}
   `;
   window.scrollTo(0, 0);
+  showCropped(document.getElementById("cropbox"), document.getElementById("cimg"), c, Math.min(window.innerHeight * 0.62, 900));
+}
+
+// Show only the chosen panel of a montage (crop = [x0, y0, x1, y1] as fractions); the file itself is untouched.
+function showCropped(box, img, c, maxH) {
+  img.onload = () => {
+    const [x0, y0, x1, y1] = c.crop || [0, 0, 1, 1];
+    const w = img.naturalWidth * (x1 - x0), h = img.naturalHeight * (y1 - y0);
+    const avail = box.parentNode.clientWidth || window.innerWidth;
+    const scale = Math.min(avail / w, maxH / h, 4);
+    box.style.width = (w * scale) + "px"; box.style.height = (h * scale) + "px";
+    img.style.width = (img.naturalWidth * scale) + "px";
+    img.style.marginLeft = (-x0 * img.naturalWidth * scale) + "px";
+    img.style.marginTop = (-y0 * img.naturalHeight * scale) + "px";
+  };
+  img.onerror = () => { box.parentNode.innerHTML = `<p class="muted" style="padding:20px">Image failed to load. <a href="${esc(c.ref_url)}" target="_blank">Open source</a></p>`; };
+  img.src = c.image;
 }
 
 function revealBlock(c, ans) {
@@ -149,6 +166,7 @@ function revealBlock(c, ans) {
       <p class="dx">${esc(c.diagnosis)}</p>
       <ul>${(c.findings||[]).map(f => `<li>${esc(f)}</li>`).join("")}</ul>
       <div>${esc(c.teaching)}</div>
+      ${c.crop ? `<div style="margin-top:8px"><a href="#" onclick="openZoom(true);return false">Show full figure (may have arrows)</a></div>` : ""}
       <div class="ref">Source: ${ref}. <a href="${esc(c.ref_url)}" target="_blank" rel="noopener">Open</a> · ${esc(c.licence)}<br>
         History and teaching point summarised by AI from the source; check the source if in doubt.</div>
     </div>
@@ -231,7 +249,12 @@ async function showArchive() {
     <div class="card">${days.map(d => `<div style="padding:6px 0"><a href="?day=${d}">${d}</a></div>`).join("") || "<p class=muted>None yet.</p>"}</div>`;
 }
 
-function openZoom(src) { const z = document.getElementById("zoom"); z.querySelector("img").src = src; z.style.display = "block"; }
+function openZoom(full) {
+  const z = document.getElementById("zoom"); z.style.display = "block";
+  const c = queue[st.idx];
+  const card = full ? {...c, crop: null} : c;
+  showCropped(document.getElementById("zbox"), document.getElementById("zimg"), card, window.innerHeight * 0.95);
+}
 function closeZoom() { document.getElementById("zoom").style.display = "none"; }
 
 load();
