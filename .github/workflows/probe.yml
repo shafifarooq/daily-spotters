@@ -1,0 +1,18 @@
+name: Probe
+on:
+  push:
+    branches: [main]
+    paths: ["probe.txt"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe image routes
+        run: |
+          P=PMC9514893
+          for u in "https://europepmc.org/articles/$P/bin/10-1055-s-0042-1753467-i2140306-1.jpg" \
+                   "https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi?id=$P" \
+                   "https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2&prefix=$P"; do
+            echo "== $u"; curl -sL -A "Mozilla/5.0" -m 30 -o /tmp/o -w "%{http_code} %{content_type} %{size_download}\n" "$u"; head -c 900 /tmp/o | tr -d '\0'; echo; done
+          echo "== pmc page image refs"
+          curl -sL -A "Mozilla/5.0" "https://pmc.ncbi.nlm.nih.gov/articles/$P/" | grep -oE 'https://cdn\.ncbi\.nlm\.nih\.gov/pmc/blobs/[^"]+\.jpg' | head -3
