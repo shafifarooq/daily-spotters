@@ -1,10 +1,35 @@
 {
  "date": "2026-12-07",
- "generated": "2026-12-07T09:23:09.332540Z",
- "count": 0,
- "tried": 11,
+ "generated": "2026-12-07T09:30:48.730741+00:00",
+ "count": 1,
+ "tried": 70,
  "rejects": {
-  "error": 11
+  "no usable figure": 3,
+  "error": 66
  },
- "items": []
+ "items": [
+  {
+   "id": "wiki:9783483",
+   "source": "wiki",
+   "image": "https://upload.wikimedia.org/wikipedia/commons/e/ee/Adrenoleukodystrophy.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "history": "A young male patient presenting for neuroimaging evaluation.",
+   "question": "What is the diagnosis?",
+   "diagnosis": "X-linked adrenoleukodystrophy",
+   "findings": [
+    "Marked loss of posterior white matter with reduced volume",
+    "Increased signal intensity in the posterior white matter on T2-weighted sequence",
+    "Sparing of the anterior white matter"
+   ],
+   "teaching": "X-linked adrenoleukodystrophy typically demonstrates marked loss and increased T2 signal intensity of the posterior white matter with sparing of the anterior white matter.",
+   "modality": "MRI",
+   "system": "Neuro",
+   "difficulty": 1,
+   "ref_title": "Adrenoleukodystrophy",
+   "ref_journal": "Wikimedia Commons (Radiopaedia)",
+   "ref_year": null,
+   "ref_authors": "Frank Gaillard",
+   "ref_url": "https://commons.wikimedia.org/wiki/File:Adrenoleukodystrophy.jpg",
+   "licence": "CC BY-SA 3.0"
+  }
+ ]
 }
