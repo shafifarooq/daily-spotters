@@ -35,7 +35,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DEBUG: ${{ github.event_name == 'push' && '1' || github.event.inputs.debug || '0' }}
-          TARGET: ${{ github.event.inputs.target || '20' }}
+          TARGET: ${{ github.event_name == 'push' && '6' || github.event.inputs.target || '20' }}
         run: python scripts/build_daily.py
       - name: Commit
         if: always()

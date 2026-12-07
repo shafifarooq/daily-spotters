@@ -32,16 +32,16 @@ TIME_BUDGET_S = int(os.environ.get("TIME_BUDGET_S", "1500"))
 DEBUG = os.environ.get("DEBUG") == "1"
 UA = "DailySpotters/1.0 (personal radiology revision tool; github.com/shafifarooq/daily-spotters)"
 GEMINI_MODELS = [m for m in os.environ.get(
-    "GEMINI_MODELS", "gemini-flash-latest,gemini-2.5-flash,gemini-2.0-flash").split(",") if m]
+    "GEMINI_MODELS", "gemini-3.8-flash,gemini-flash-latest,gemini-flash-lite-latest,gemini-2.5-flash,gemini-2.5-flash-lite").split(",") if m]
 
 # Share of the daily set from each source (rest from Europe PMC)
 WIKI_SHARE = 0.2
 
 EPMC_JOURNALS = [
-    '"BJR case reports"',
-    '"Radiology case reports"',
-    '"Journal of radiology case reports"',
-    '"Indian journal of radiology and imaging"',
+    'JOURNAL:"BJR case reports"',
+    'JOURNAL:"Radiology case reports"',
+    '(ISSN:"1943-0922" OR ISSN:"1943-0930")',   # Journal of Radiology Case Reports
+    '(ISSN:"0971-3026" OR ISSN:"1998-3808")',   # Indian J Radiol Imaging
 ]
 OK_LICENCES = {"cc by", "cc by-nc", "cc by-nc-nd", "cc by-nc-sa", "cc0", "cc by-sa", "cc by-nd"}
 WIKI_CATEGORY = os.environ.get("WIKI_CATEGORY", "Category:Radiopaedia")
@@ -81,7 +81,7 @@ def epmc_candidates(n):
         tries += 1
         j = journals[tries % len(journals)]
         year = random.randint(2012, dt.date.today().year - 1)
-        q = f"JOURNAL:{j} AND OPEN_ACCESS:y AND IN_EPMC:y AND PUB_YEAR:{year}"
+        q = f"{j} AND OPEN_ACCESS:y AND IN_EPMC:y AND PUB_YEAR:{year}"
         url = ("https://www.ebi.ac.uk/europepmc/webservices/rest/search?" +
                urllib.parse.urlencode({"query": q, "format": "json", "pageSize": 200,
                                        "resultType": "core"}))
@@ -265,31 +265,39 @@ def gemini(cand, key):
     }
     last = None
     for model in list(GEMINI_MODELS):
-        for attempt in range(3):
+        for attempt in range(2):
             req = urllib.request.Request(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 data=json.dumps(body).encode(), method="POST",
                 headers={"Content-Type": "application/json", "x-goog-api-key": key})
             try:
-                with urllib.request.urlopen(req, timeout=90) as r:
+                with urllib.request.urlopen(req, timeout=75) as r:
                     resp = json.loads(r.read())
-                text = resp["candidates"][0]["content"]["parts"][0]["text"]
+                parts = resp["candidates"][0]["content"]["parts"]
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
                 text = re.sub(r"^```(json)?|```$", "", text.strip()).strip()
                 return json.loads(text)
             except urllib.error.HTTPError as e:
-                msg = e.read().decode("utf-8", "replace")[:300]
-                last = f"{model} HTTP {e.code}: {msg}"
-                if e.code == 429:
-                    time.sleep(35)
-                    continue
-                if e.code in (404, 400) and "model" in msg.lower():
+                msg = e.read().decode("utf-8", "replace")
+                last = f"{model} HTTP {e.code}: {clean(msg, 500)}"
+                if e.code in (404, 400) and ("model" in msg.lower() or "not found" in msg.lower()):
                     if model in GEMINI_MODELS and len(GEMINI_MODELS) > 1:
-                        GEMINI_MODELS.remove(model)  # don't retry a dead model name
+                        GEMINI_MODELS.remove(model)
                     break
-                time.sleep(5)
+                if e.code == 429 and ("per day" in msg.lower() or "perday" in msg.lower().replace(" ", "")):
+                    # daily quota gone for this model: drop it for the rest of the run
+                    if model in GEMINI_MODELS and len(GEMINI_MODELS) > 1:
+                        GEMINI_MODELS.remove(model)
+                    break
+                if e.code == 429:
+                    time.sleep(20)
+                    continue
+                break  # 5xx overload: try the next model straight away
             except Exception as e:
                 last = f"{model}: {e}"
-                time.sleep(5)
+                break
+        if DEBUG:
+            log("   gemini fallback:", last[:300])
     raise RuntimeError(last)
 
 
@@ -304,6 +312,24 @@ def leaks(history, diagnosis):
     return [w for w in words if w in h]
 
 
+def probe_models(key):
+    """Keep only models this key can call right now, in preference order."""
+    try:
+        listing = json.loads(http_get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+                                      headers={"x-goog-api-key": key}))
+        names = {m["name"].split("/")[-1] for m in listing.get("models", [])
+                 if "generateContent" in m.get("supportedGenerationMethods", [])}
+        flash = sorted(n for n in names if "flash" in n and "image" not in n and "tts" not in n
+                       and "audio" not in n and "live" not in n)
+        log("  gemini flash models on this key:", ", ".join(flash))
+        keep = [m for m in GEMINI_MODELS if m in names]
+        if keep:
+            GEMINI_MODELS[:] = keep
+    except Exception as e:
+        log("  model listing failed:", e)
+    log("  using models:", GEMINI_MODELS)
+
+
 # ---------------------------------------------------------------------- main
 
 def main():
@@ -315,6 +341,7 @@ def main():
     os.makedirs(os.path.join(DATA_DIR, "archive"), exist_ok=True)
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     seen = set(json.load(open(STATE_FILE))) if os.path.exists(STATE_FILE) else set()
+    probe_models(key)
 
     n_wiki = round(TARGET * WIKI_SHARE)
     log(f"== {today}: target {TARGET} ({n_wiki} wiki), {len(seen)} already seen")
@@ -332,7 +359,6 @@ def main():
                 break
             c = queues[src].pop(0)
             tried += 1
-            seen.add(c["id"])
             try:
                 ok = epmc_pick_figure(c) if src == "epmc" else wiki_fetch_image(c)
                 if not ok:
@@ -340,9 +366,10 @@ def main():
                     continue
                 g = gemini(c, key)
             except Exception as e:
-                log(f"  ! {c['id']}: {e}")
+                log(f"  ! {c['id']}: {str(e)[:300]}")
                 rejects["error"] = rejects.get("error", 0) + 1
                 continue
+            seen.add(c["id"])  # only mark seen once Gemini has judged it
             if not g.get("usable"):
                 r = (g.get("reject_reason") or "rejected")[:60]
                 rejects[r] = rejects.get(r, 0) + 1
@@ -370,7 +397,7 @@ def main():
             time.sleep(4)  # stay under free-tier rate limits
 
     random.shuffle(accepted)
-    out = {"date": today, "generated": dt.datetime.utcnow().isoformat() + "Z",
+    out = {"date": today, "generated": dt.datetime.now(dt.timezone.utc).isoformat(),
            "count": len(accepted), "tried": tried, "rejects": rejects, "items": accepted}
     for path in (os.path.join(DATA_DIR, "today.json"), os.path.join(DATA_DIR, "archive", f"{today}.json")):
         with open(path, "w") as f:
