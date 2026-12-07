@@ -32,7 +32,7 @@ TIME_BUDGET_S = int(os.environ.get("TIME_BUDGET_S", "1500"))
 DEBUG = os.environ.get("DEBUG") == "1"
 UA = "DailySpotters/1.0 (personal radiology revision tool; github.com/shafifarooq/daily-spotters)"
 GEMINI_MODELS = [m for m in os.environ.get(
-    "GEMINI_MODELS", "gemini-3.8-flash,gemini-flash-latest,gemini-flash-lite-latest,gemini-2.5-flash,gemini-2.5-flash-lite").split(",") if m]
+    "GEMINI_MODELS", "gemini-3.8-flash,gemini-3.7-flash,gemini-3.5-flash,gemini-flash-latest,gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-2.5-flash,gemini-2.5-flash-lite").split(",") if m]
 
 # Share of the daily set from each source (rest from Europe PMC)
 WIKI_SHARE = 0.2
@@ -115,11 +115,29 @@ def epmc_candidates(n):
 PANEL_RE = re.compile(r"\(\s*[a-dA-D]\s*\)|\b[A-D]\s*[,:)]|\bpanel|\barrows?\b|\barrowhead", re.I)
 
 
+S3 = "https://pmc-oa-opendata.s3.amazonaws.com"
+
+
+def s3_files(pmcid):
+    """List the latest version's files for an article in the PMC open-access S3 bucket."""
+    xml = http_get(f"{S3}/?list-type=2&prefix={pmcid}.")
+    keys = re.findall(r"<Key>([^<]+)</Key>", xml)
+    if not keys:
+        return None, []
+    ver = max({k.split("/")[0] for k in keys}, key=lambda v: int(v.rsplit(".", 1)[-1]) if v.rsplit(".", 1)[-1].isdigit() else 0)
+    return ver, [k for k in keys if k.startswith(ver + "/")]
+
+
 def epmc_pick_figure(cand):
-    """Fetch full text, choose the most spotter-like figure, attach image bytes."""
-    xml = http_get(f"https://www.ebi.ac.uk/europepmc/webservices/rest/{cand['pmcid']}/fullTextXML")
+    """Fetch article XML + figures from the PMC open-access S3 bucket; choose the most spotter-like figure."""
+    ver, keys = s3_files(cand["pmcid"])
+    if not keys:
+        return False
+    xml_key = next((k for k in keys if k.endswith(".xml")), None)
+    if not xml_key:
+        return False
+    xml = http_get(f"{S3}/{xml_key}")
     root = ET.fromstring(xml.encode("utf-8"))
-    # Case presentation text for history grounding
     case_text = ""
     for sec in root.iter("sec"):
         t = sec.find("title")
@@ -127,35 +145,32 @@ def epmc_pick_figure(cand):
             case_text = clean(" ".join(sec.itertext()), 2500)
             break
     cand["case_text"] = case_text
+    imgs = {k.split("/", 1)[1].rsplit(".", 1)[0]: k for k in keys if re.search(r"\.(jpe?g|png|gif)$", k, re.I)}
     figs = []
     for fig in root.iter("fig"):
         g = fig.find(".//graphic")
         if g is None or not g.get(XLINK):
             continue
+        href = g.get(XLINK).rsplit(".", 1)[0] if re.search(r"\.(jpe?g|png|gif|tiff?)$", g.get(XLINK), re.I) else g.get(XLINK)
+        if href not in imgs:
+            continue
         cap_el = fig.find("caption")
         cap = clean(" ".join(cap_el.itertext())) if cap_el is not None else ""
         score = len(PANEL_RE.findall(cap)) * 3 + len(cap) / 400
-        lab_el = fig.find("label")
-        label = clean(" ".join(lab_el.itertext())) if lab_el is not None else ""
-        figs.append((score, g.get(XLINK), cap, label))
+        figs.append((score, imgs[href], cap))
     if not figs:
         return False
     figs.sort(key=lambda f: f[0])
-    for score, href, cap, label in figs[:2]:
-        base = href if re.search(r"\.(jpe?g|png|gif)$", href, re.I) else href + ".jpg"
-        for url in (f"https://europepmc.org/articles/{cand['pmcid']}/bin/{base}",
-                    f"https://www.ncbi.nlm.nih.gov/pmc/articles/{cand['pmcid']}/bin/{base}"):
-            try:
-                data, ctype = http_get(url, binary=True)
-                if len(data) < 5000 or "image" not in ctype:
-                    continue
-                cand.update(image_url=url, image_bytes=data, mime=ctype.split(";")[0],
-                            caption=cap, fig_label=label)
-                return True
-            except Exception as e:
-                if DEBUG:
-                    log("   image fetch failed", url, e)
-    return False
+    score, key, cap = figs[0]
+    url = f"{S3}/{key}"
+    data, ctype = http_get(url, binary=True)
+    if len(data) < 5000:
+        return False
+    mime = ctype.split(";")[0]
+    if not mime.startswith("image/"):
+        mime = "image/png" if key.lower().endswith(".png") else "image/jpeg"
+    cand.update(image_url=url, image_bytes=data, mime=mime, caption=cap)
+    return True
 
 
 # ----------------------------------------------------------------- Wikimedia
@@ -276,6 +291,7 @@ def gemini(cand, key):
                 parts = resp["candidates"][0]["content"]["parts"]
                 text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
                 text = re.sub(r"^```(json)?|```$", "", text.strip()).strip()
+                cand["_model"] = model
                 return json.loads(text)
             except urllib.error.HTTPError as e:
                 msg = e.read().decode("utf-8", "replace")
@@ -284,14 +300,15 @@ def gemini(cand, key):
                     if model in GEMINI_MODELS and len(GEMINI_MODELS) > 1:
                         GEMINI_MODELS.remove(model)
                     break
-                if e.code == 429 and ("per day" in msg.lower() or "perday" in msg.lower().replace(" ", "")):
-                    # daily quota gone for this model: drop it for the rest of the run
+                if e.code == 429:
+                    # free-tier quota hit for this model: drop it for the rest of this run
                     if model in GEMINI_MODELS and len(GEMINI_MODELS) > 1:
                         GEMINI_MODELS.remove(model)
+                        log(f"   dropping {model} (quota)")
+                    else:
+                        time.sleep(30)
+                        continue
                     break
-                if e.code == 429:
-                    time.sleep(20)
-                    continue
                 break  # 5xx overload: try the next model straight away
             except Exception as e:
                 last = f"{model}: {e}"
@@ -393,7 +410,7 @@ def main():
                 "ref_url": c.get("url"), "licence": c.get("licence", ""),
             }
             accepted.append(card)
-            log(f"  + [{len(accepted):2d}] {card['system']}/{card['modality']}: {card['diagnosis']}")
+            log(f"  + [{len(accepted):2d}] {card['system']}/{card['modality']}: {card['diagnosis']}  ({c.get('_model')})")
             time.sleep(4)  # stay under free-tier rate limits
 
     random.shuffle(accepted)
