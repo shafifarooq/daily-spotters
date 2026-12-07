@@ -160,7 +160,7 @@ function showCropped(box, img, c, maxH) {
 }
 
 function revealBlock(c, ans) {
-  const ref = [c.ref_authors && c.ref_authors.split(",")[0] + " et al.", c.ref_title, c.ref_journal, c.ref_year]
+  const ref = [c.ref_authors && c.ref_authors.split(",")[0].replace(/\.$/, "") + " et al", c.ref_title, c.ref_journal, c.ref_year]
     .filter(Boolean).map(esc).join(". ");
   return `
     <div class="reveal">
