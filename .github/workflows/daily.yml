@@ -3,6 +3,9 @@ name: Build daily spotters
 on:
   schedule:
     - cron: "10 1 * * *"   # 06:40 IST, so the set is ready before 07:30 even if GitHub starts late
+  push:
+    branches: [main]
+    paths: ["scripts/**", ".github/workflows/**", "run-now.txt"]
   workflow_dispatch:
     inputs:
       debug:
@@ -31,7 +34,7 @@ jobs:
       - name: Build today's set
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          DEBUG: ${{ github.event.inputs.debug || '0' }}
+          DEBUG: ${{ github.event_name == 'push' && '1' || github.event.inputs.debug || '0' }}
           TARGET: ${{ github.event.inputs.target || '20' }}
         run: python scripts/build_daily.py
       - name: Commit
