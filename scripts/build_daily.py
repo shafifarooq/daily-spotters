@@ -381,7 +381,19 @@ def main():
     epmc = [c for c in epmc_candidates(MAX_CANDIDATES) if c["id"] not in seen]
     log(f"candidates: wiki {len(wiki)}, epmc {len(epmc)}")
 
+    # top up an existing set for today rather than replacing it
     accepted, rejects = [], {}
+    tp = os.path.join(DATA_DIR, "today.json")
+    if os.path.exists(tp):
+        try:
+            prev = json.load(open(tp))
+            if prev.get("date") == today:
+                accepted = prev.get("items", [])
+                log(f"topping up existing set of {len(accepted)}")
+        except Exception:
+            pass
+    if len(accepted) >= TARGET:
+        log("already complete"); return
     queues = {"wiki": wiki, "epmc": epmc}
     tried = 0
     quota_gone = False

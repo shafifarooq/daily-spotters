@@ -2,7 +2,10 @@ name: Build daily spotters
 
 on:
   schedule:
-    - cron: "10 1 * * *"   # 06:40 IST, so the set is ready before 07:30 even if GitHub starts late
+    # GitHub does not guarantee scheduled runs, so three start times; later ones only top up a short set
+    - cron: "35 0 * * *"   # 06:05 IST
+    - cron: "5 1 * * *"    # 06:35 IST
+    - cron: "25 1 * * *"   # 06:55 IST
   push:
     branches: [main]
     paths: ["scripts/**", ".github/workflows/**", "run-now.txt"]
@@ -31,14 +34,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Skip if today's set is already complete
+        id: check
+        run: |
+          T=$(TZ=Asia/Kolkata date +%F)
+          if [ "${{ github.event_name }}" = "schedule" ] && python3 -c "import json,sys;d=json.load(open('docs/data/today.json'));sys.exit(0 if d['date']=='$T' and d['count']>=18 else 1)"; then
+            echo "Today's set already complete"; echo "skip=1" >> "$GITHUB_OUTPUT"; fi
       - name: Build today's set
+        if: steps.check.outputs.skip != '1'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DEBUG: ${{ github.event_name == 'push' && '1' || github.event.inputs.debug || '0' }}
           TARGET: ${{ github.event_name == 'push' && '6' || github.event.inputs.target || '20' }}
         run: python scripts/build_daily.py
       - name: Commit
-        if: always()
+        if: always() && steps.check.outputs.skip != '1'
         run: |
           git config user.name "daily-spotters-bot"
           git config user.email "actions@users.noreply.github.com"
