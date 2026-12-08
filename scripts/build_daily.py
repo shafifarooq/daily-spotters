@@ -251,6 +251,8 @@ REJECT (usable=false) if:
 - the source text does not make the final diagnosis clear
 - the abnormality is not visible on the chosen panel
 - it is a post-operative/implant check film with nothing to diagnose
+- it shows a NORMAL study, a technique/sequence demonstration, a radiotherapy dose map, or a "before/after treatment" image
+- the diagnosis is a procedure, device position or "postoperative state" rather than a disease or finding
 
 If usable, return (all describing the CHOSEN PANEL only):
 - history: max 25 words; age, sex, presenting complaint, relevant background. MUST NOT contain the diagnosis, a synonym, or any giveaway term.
