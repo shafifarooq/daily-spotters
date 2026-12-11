@@ -1,0 +1,11 @@
+{
+ "date": "2026-12-11",
+ "generated": "2026-12-11T15:53:27.392311+00:00",
+ "count": 0,
+ "tried": 70,
+ "rejects": {
+  "error": 62,
+  "no usable figure": 8
+ },
+ "items": []
+}
