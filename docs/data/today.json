@@ -1,11 +1,11 @@
 {
  "date": "2026-12-27",
- "generated": "2026-12-27T06:35:56.983757+00:00",
+ "generated": "2026-12-27T07:06:01.730624+00:00",
  "count": 0,
  "tried": 70,
  "rejects": {
-  "error": 69,
-  "no usable figure": 1
+  "error": 62,
+  "no usable figure": 8
  },
  "items": []
 }
